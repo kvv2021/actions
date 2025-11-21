@@ -1,0 +1,27 @@
+name: Process Instruqt Sandboxes
+author: kvv2021
+description: Processes Instruqt sandboxes from a sandbox group.
+group: instruqt
+imported: false
+local:
+  author: kvv2021
+  modifications: true
+  update:
+    exclusions:
+      - example-workflow.yml
+      - INDEX.md
+      - QUICK-REFERENCE.md
+source:
+  action_name: instruqt-process-sandbox
+  author: kvv2021
+  latest_version: "null"
+  update_available: false
+  repo_name: actions
+  repo_url: https://github.com/kvv2021/actions
+specs:
+  action_file: action.yml
+  inputs: [elastic-image-location, worker-image-location, windows-image-location, caldera-image-location, output-path, workspace-path, exclude-patterns, verbose]
+  outputs: [sandboxes-found, sandbox-count, sandboxes-created, sandboxes-created-count, sandboxes-json-file]
+
+  runs:
+    using: composite

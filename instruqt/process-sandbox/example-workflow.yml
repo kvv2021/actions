@@ -1,0 +1,43 @@
+name: Process Sandboxes Example
+
+on:
+  workflow_dispatch:
+
+
+jobs:
+  process_sandboxes:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # This is a placeholder for a step that would create the source sandboxes.
+      # For this example, we'll create a dummy source sandbox directory.
+      - name: Create dummy source sandbox
+        run: |
+          mkdir -p sandboxes/generated/managed/my-source-sandbox
+          echo "title: My Source Sandbox" > sandboxes/generated/managed/my-source-sandbox/config.yml
+          echo "image: {{ ELASTIC_SANDBOX_LOCATION }}" >> sandboxes/generated/managed/my-source-sandbox/config.yml
+        shell: bash
+
+      - name: Process Sandboxes
+        id: process
+        uses: ./.github/actions/process-sandboxes
+        with:
+          elastic-image-location: 'gcr.io/my-project/my-image:latest'
+          verbose: true
+        env:
+          SANDBOX_GROUP: 'managed'
+
+      - name: Display process results
+        if: always()
+        run: |
+          echo "Processing completed!"
+          echo "Found: ${{ steps.process.outputs.sandbox-count }}"
+          echo "Created: ${{ steps.process.outputs.sandboxes-created-count }}"
+          echo "Output file: ${{ steps.process.outputs.sandboxes-json-file }}"
+          echo "---"
+          echo "Content of sandboxes list file:"
+          cat ${{ steps.process.outputs.sandboxes-json-file }}
+        shell: bash

@@ -1,0 +1,294 @@
+name: 'Process Instruqt Sandboxes'
+description: 'Copies source Instruqt sandboxes and configures them for sandbox preset publishing.'
+author: 'kvv2021'
+
+inputs:
+
+  elastic-image-location:
+    description: 'Elastic image location URL or path.'
+    required: false
+    default: ''
+  worker-image-location:
+    description: 'Worker image location URL or path.'
+    required: false
+    default: ''
+  windows-image-location:
+    description: 'Windows image location URL or path.'
+    required: false
+    default: ''
+  caldera-image-location:
+    description: 'Caldera image location URL or path.'
+    required: false
+    default: ''
+  output-path:
+    description: 'Path where configured sandboxes will be configured relative to workspace.'
+    required: false
+    default: 'sandboxes'
+  workspace-path:
+    description: 'Path to the workspace root.'
+    required: false
+    default: ${{ github.workspace }}
+  exclude-patterns:
+    description: 'Comma-separated list of patterns to exclude from discovery.'
+    required: false
+    default: ''
+  verbose:
+    description: 'Enable verbose output for debugging.'
+    required: false
+    default: 'false'
+
+outputs:
+  sandboxes-found:
+    description: 'JSON array of source sandbox directory names found.'
+    value: ${{ steps.find-source-sandboxes.outputs.sandboxes }}
+  sandbox-count:
+    description: 'Number of source sandboxes found.'
+    value: ${{ steps.find-source-sandboxes.outputs.sandbox_count }}
+  sandboxes-created:
+    description: 'JSON array of created sandbox names after configuration.'
+    value: ${{ steps.create-configured-sandboxes.outputs.sandboxes_created }}
+  sandboxes-created-count:
+    description: 'Number of sandboxes successfully created.'
+    value: ${{ steps.create-configured-sandboxes.outputs.sandboxes_count }}
+  sandboxes-json-file:
+    description: 'Path to file containing created sandboxes JSON array.'
+    value: ${{ steps.create-configured-sandboxes.outputs.sandboxes_json_file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Validate that the runner OS is Linux
+      if: ${{ runner.os != 'Linux' }}
+      run: |
+        echo "::error title=⛔ error hint::This action supports Linux only"
+        exit 1
+      shell: bash
+
+    - name: Validate inputs
+      id: validate-inputs
+      shell: bash
+      run: |
+        echo "::group::starting the 'validate-inputs' step... "
+        SOURCE_DIR="${{ inputs.workspace-path }}/sandboxes/generated/${{ env.SANDBOX_GROUP }}"
+        OUTPUT_DIR="${{ inputs.workspace-path }}/${{ inputs.output-path }}"
+        
+        if [[ ! -d "$SOURCE_DIR" ]]; then
+            echo "::error title=⛔ source directory not found::Source directory does not exist: $SOURCE_DIR"
+            exit 1
+        fi
+        
+        # Create output directory if it doesn't exist
+        mkdir -p "$OUTPUT_DIR"
+        
+        echo "✓ Inputs validated"
+        echo "✓ Source directory: $SOURCE_DIR"
+        echo "✓ Output directory: $OUTPUT_DIR"
+        
+        echo "SOURCE_DIR=$SOURCE_DIR" >> $GITHUB_ENV
+        echo "OUTPUT_DIR=$OUTPUT_DIR" >> $GITHUB_ENV
+        
+        echo ""
+        echo "finishing the 'validate-inputs' step... "
+        echo "::endgroup::"
+
+    - name: Find source sandboxes
+      id: find-source-sandboxes
+      shell: bash
+      run: |
+        echo "::group::starting the 'find-source-sandboxes' step... "
+        SOURCE_DIR="${{ env.SOURCE_DIR }}"
+        EXCLUDE_PATTERNS="${{ inputs.exclude-patterns }}"
+        VERBOSE="${{ inputs.verbose }}"
+        
+        cd "$SOURCE_DIR"
+        
+        sandboxes=()
+        for dir in */; do
+            [[ -d "$dir" ]] || continue
+            dir_name=$(basename "$dir")
+            
+            should_exclude=false
+            if [[ -n "$EXCLUDE_PATTERNS" ]]; then
+                IFS=',' read -ra patterns <<< "$EXCLUDE_PATTERNS"
+                for pattern in "${patterns[@]}"; do
+                    pattern=$(echo "$pattern" | xargs) # trim whitespace
+                    if [[ "$dir_name" == *"$pattern"* ]]; then
+                        should_exclude=true
+                        if [[ "$VERBOSE" == "true" ]]; then
+                            echo "⏭️  Excluding sandbox: $dir_name (matches pattern: $pattern)"
+                        fi
+                        break
+                    fi
+                done
+            fi
+            
+            if [[ "$should_exclude" == "false" ]]; then
+                sandboxes+=("$dir_name")
+                if [[ "$VERBOSE" == "true" ]]; then
+                    echo "✓ Found source sandbox: $dir_name"
+                fi
+            fi
+        done
+        
+        if [[ ${#sandboxes[@]} -eq 0 ]]; then
+            echo "::warning title=No sandboxes found::No source sandbox directories found in $SOURCE_DIR"
+            sandboxes_json="[]"
+            sandbox_count=0
+        else
+            sandboxes_json=$(printf '%s\n' "${sandboxes[@]}" | jq -R . | jq -s -c .)
+            sandbox_count=${#sandboxes[@]}
+            echo "✓ Found $sandbox_count source sandbox(es)"
+        fi
+        
+        echo "sandboxes=${sandboxes_json}" >> "$GITHUB_OUTPUT"
+        echo "sandbox_count=$sandbox_count" >> "$GITHUB_OUTPUT"
+        
+        echo "SANDBOXES_JSON=${sandboxes_json}" >> $GITHUB_ENV
+        
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo ""
+            echo "=== Source Sandboxes Found (compact) ==="
+            echo "$sandboxes_json"
+            echo ""
+            echo "=== Source Sandboxes Found (pretty) ==="
+            echo "$sandboxes_json" | jq '.'
+        fi
+        
+        echo ""
+        echo "finishing the 'find-source-sandboxes' step... "
+        echo "::endgroup::"
+
+    - name: Create configured sandboxes
+      id: create-configured-sandboxes
+      if: steps.find-source-sandboxes.outputs.sandbox_count > 0
+      shell: bash
+      env:
+        ELASTIC_IMAGE_LOCATION: ${{ inputs.elastic-image-location }}
+        WORKER_IMAGE_LOCATION: ${{ inputs.worker-image-location }}
+        WINDOWS_IMAGE_LOCATION: ${{ inputs.windows-image-location }}
+        CALDERA_IMAGE_LOCATION: ${{ inputs.caldera-image-location }}
+        VERBOSE: ${{ inputs.verbose }}
+        SANDBOXES_JSON: ${{ env.SANDBOXES_JSON }}
+      run: |
+        echo "::group::starting the 'create-configured-sandboxes' step... "
+        SOURCE_DIR="${{ env.SOURCE_DIR }}"
+        OUTPUT_DIR="${{ env.OUTPUT_DIR }}"
+        
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            SED_INPLACE=("sed" "-i" "")
+        else
+            SED_INPLACE=("sed" "-i")
+        fi
+        
+        readarray -t source_sandboxes < <(echo "$SANDBOXES_JSON" | jq -r '.[]')
+        
+        sandboxes_created=()
+        processed_count=0
+        failed_count=0
+        
+        for SOURCE_SANDBOX_NAME in "${source_sandboxes[@]}"; do
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            echo "Configuring sandbox: $SOURCE_SANDBOX_NAME"
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            
+            CONFIGURED_SANDBOX_NAME="$SOURCE_SANDBOX_NAME"
+            
+            echo "  Source Sandbox      : $SOURCE_SANDBOX_NAME"
+            echo "  Configured Sandbox  : $CONFIGURED_SANDBOX_NAME"
+            
+            SOURCE_PATH="$SOURCE_DIR/$SOURCE_SANDBOX_NAME"
+            DEST_PATH="$OUTPUT_DIR/$CONFIGURED_SANDBOX_NAME"
+            
+            if [[ ! -d "$SOURCE_PATH" ]]; then
+                echo "::warning title=Source not found::Source sandbox directory not found: $SOURCE_PATH"
+                failed_count=$((failed_count + 1))
+                continue
+            fi
+            
+            rm -rf "$DEST_PATH"
+            if ! cp -rf "$SOURCE_PATH" "$DEST_PATH"; then
+                echo "::error title=Copy failed::Failed to copy $SOURCE_SANDBOX_NAME"
+                failed_count=$((failed_count + 1))
+                continue
+            fi
+            
+            echo "  ✓ Source copied to output directory"
+            
+            if [[ -f "$DEST_PATH/config.yml" ]]; then
+                echo "  ✓ Found config.yml, performing variable substitutions"
+                
+                "${SED_INPLACE[@]}" "s/{{ BUILD }}/$BUILD/g" "$DEST_PATH/config.yml"
+                "${SED_INPLACE[@]}" "s|{{ ELASTIC_SANDBOX_LOCATION }}|$ELASTIC_IMAGE_LOCATION|g" "$DEST_PATH/config.yml"
+                "${SED_INPLACE[@]}" "s|{{ WORKER_SANDBOX_LOCATION }}|$WORKER_IMAGE_LOCATION|g" "$DEST_PATH/config.yml"
+                "${SED_INPLACE[@]}" "s|{{ WINDOWS_SANDBOX_LOCATION }}|$WINDOWS_IMAGE_LOCATION|g" "$DEST_PATH/config.yml"
+                "${SED_INPLACE[@]}" "s|{{ CALDERA_SANDBOX_LOCATION }}|$CALDERA_IMAGE_LOCATION|g" "$DEST_PATH/config.yml"
+                
+                echo "  ✓ Variable substitutions completed"
+                
+                if [[ "$VERBOSE" == "true" ]]; then
+                    echo ""
+                    echo "  ::group::📝 Processed config.yml contents"
+                    cat "$DEST_PATH/config.yml"
+                    echo "  ::endgroup::"
+                fi
+            else
+                echo "  ::warning title=No config.yml::No config.yml found in $SOURCE_SANDBOX_NAME"
+            fi
+            
+            sandboxes_created+=("$CONFIGURED_SANDBOX_NAME")
+            processed_count=$((processed_count + 1))
+            
+            echo "  ✅ Successfully configured: $CONFIGURED_SANDBOX_NAME"
+            echo ""
+        done
+        
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "Configuration Summary"
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "  Total source sandboxes : ${#source_sandboxes[@]}"
+        echo "  Successfully configured : $processed_count"
+        echo "  Failed                   : $failed_count"
+        echo ""
+        
+        if [[ ${#sandboxes_created[@]} -eq 0 ]]; then
+            sandboxes_json="[]"
+            sandboxes_count=0
+        else
+            sandboxes_json=$(printf '%s\n' "${sandboxes_created[@]}" | jq -R . | jq -s -c .)
+            sandboxes_count=${#sandboxes_created[@]}
+        fi
+        
+        SANDBOXES_JSON_FILE="${{ inputs.workspace-path }}/sandboxes-list.json"
+        echo "$sandboxes_json" > "$SANDBOXES_JSON_FILE"
+        echo "✓ Wrote configured sandboxes list to: $SANDBOXES_JSON_FILE"
+        
+        echo "sandboxes_created=${sandboxes_json}" >> "$GITHUB_OUTPUT"
+        echo "sandboxes_count=$sandboxes_count" >> "$GITHUB_OUTPUT"
+        echo "sandboxes_json_file=$SANDBOXES_JSON_FILE" >> "$GITHUB_OUTPUT"
+        
+        if [[ "$VERBOSE" == "true" ]]; then
+            echo ""
+            echo "=== Configured Sandboxes ==="
+            echo "$sandboxes_json" | jq '.'
+        fi
+        
+        echo ""
+        echo "finishing the 'create-configured-sandboxes' step... "
+        echo "::endgroup::"
+
+    - name: Verbose | Print outputs
+      if: inputs.verbose == 'true'
+      shell: bash
+      run: |
+        echo "::group::starting the 'verbose-print-outputs' step... "
+        
+        echo "=== Action Outputs ==="
+        echo "sandboxes-found: ${{ steps.find-source-sandboxes.outputs.sandboxes-found }}"
+        echo "sandbox-count: ${{ steps.find-source-sandboxes.outputs.sandbox-count }}"
+        echo "sandboxes-created: ${{ steps.create-configured-sandboxes.outputs.sandboxes-created }}"
+        echo "sandboxes-created-count: ${{ steps.create-configured-sandboxes.outputs.sandboxes-created-count }}"
+        echo "sandboxes-json-file: ${{ steps.create-configured-sandboxes.outputs.sandboxes-json-file }}"
+        
+        echo ""
+        echo "finishing the 'verbose-print-outputs' step... "
+        echo "::endgroup::"
